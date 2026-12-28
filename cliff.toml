@@ -1,0 +1,32 @@
+[changelog]
+header = "# Changelog\n\n"
+body = """
+{% if version %}\
+## {{ version }} - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else %}\
+## Unreleased
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group }}
+{% for commit in commits %}
+- {{ commit.message | upper_first }}
+{% endfor %}
+{% endfor %}\n
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+commit_parsers = [
+  { message = '^chore\(release\):', skip = true },
+  { message = '^feat(\(.+\))?!?:', group = "Features" },
+  { message = '^fix(\(.+\))?!?:', group = "Bug Fixes" },
+  { message = '^ci(\(.+\))?!?:', group = "CI/CD" },
+  { message = '^docs(\(.+\))?!?:', group = "Documentation" },
+  { message = '^(refactor|test)(\(.+\))?!?:', group = "Refactoring & Tests" },
+  { message = '^chore(\(.+\))?!?:', group = "Miscellaneous" },
+]
+filter_commits = true
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"
