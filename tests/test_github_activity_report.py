@@ -125,6 +125,25 @@ class ActivityReportTests(unittest.TestCase):
                 report.request_json(report.MODELS, "token", {})
             sleep.assert_not_called()
 
+    def test_secondary_rate_limit_body_retries_and_other_403_fails(self):
+        def error(body):
+            return HTTPError("url", 403, "Forbidden", {"X-RateLimit-Reset": "9999999999"},
+                             io.BytesIO(body))
+
+        with patch.object(report, "urlopen", side_effect=[
+            error(b'{"message":"Secondary RATE LIMIT"}'),
+            error(b'{"message":"secondary rate limit"}'),
+            io.BytesIO(b"{}"),
+        ]) as urlopen, patch.object(report.time, "sleep") as sleep:
+            self.assertEqual(report.request_json(report.API + "/search/issues", "token"), {})
+            self.assertEqual(urlopen.call_count, 3)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [15, 30])
+        with patch.object(report, "urlopen", side_effect=error(b'{"message":"Forbidden"}')), \
+             patch.object(report.time, "sleep") as sleep:
+            with self.assertRaises(HTTPError):
+                report.request_json(report.API + "/search/issues", "token")
+            sleep.assert_not_called()
+
     def test_main_backfill_preserves_existing_report(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -146,6 +165,32 @@ class ActivityReportTests(unittest.TestCase):
             self.assertIn("# GitHub Activity - Week 2 (2026-01-05 to 2026-01-11)", content)
             self.assertIn("- Total commits: 0\n- Total closed issues: 0", content)
             self.assertIn("### Sunday, 2026-01-11", content)
+
+    def test_main_continues_after_failure_and_fails_if_nothing_created(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "templates").mkdir()
+            (root / "reports").mkdir()
+            (root / "templates" / "github-activity-tmpl.md").write_text("{{w}}", encoding="utf-8")
+            env = {"TARGET_WEEKS": "1-3", "TARGET_YEAR": "2026", "GH_ACTIVITY_PAT": "token"}
+            with patch.object(report, "ROOT", root), patch.dict(report.os.environ, env, clear=True), \
+                 patch.object(report, "request_json", return_value={"login": "me"}), \
+                 patch.object(report, "collect_activity", side_effect=[({}, 0, 0), RuntimeError("limited"), ({}, 0, 0)]) as collect, \
+                 patch.object(report.time, "sleep") as sleep, patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                report.main()
+            self.assertEqual(collect.call_count, 3)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [6, 6])
+            self.assertIn("Error processing week 2: limited", stderr.getvalue())
+            self.assertEqual(sorted(path.read_text(encoding="utf-8") for path in (root / "reports").iterdir()), ["1", "3"])
+
+            env["TARGET_WEEKS"] = "2"
+            with patch.object(report, "ROOT", root), patch.dict(report.os.environ, env, clear=True), \
+                 patch.object(report, "request_json", return_value={"login": "me"}), \
+                 patch.object(report, "collect_activity", side_effect=RuntimeError("limited")), \
+                 patch.object(report.time, "sleep") as sleep:
+                with self.assertRaisesRegex(RuntimeError, "No reports were created"):
+                    report.main()
+                sleep.assert_not_called()
 
 
 if __name__ == "__main__":

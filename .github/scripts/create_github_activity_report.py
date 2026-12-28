@@ -34,12 +34,15 @@ def request_json(url, token, payload=None):
                 raise
             retry_after = error.headers.get("Retry-After")
             reset = error.headers.get("X-RateLimit-Reset")
+            body_limited = error.code in (403, 429) and b"rate limit" in error.read().lower()
             limited = error.code == 429 or (error.code == 403 and (
-                retry_after or error.headers.get("X-RateLimit-Remaining") == "0"
+                retry_after or error.headers.get("X-RateLimit-Remaining") == "0" or body_limited
             ))
             if not limited:
                 raise
-            delay = int(retry_after) if retry_after else max(1, int(reset) - int(time.time()) + 1) if reset else 60
+            delay = (int(retry_after) if retry_after else
+                     15 * 2 ** attempt if body_limited else
+                     max(1, int(reset) - int(time.time()) + 1) if reset else 60)
             if delay > 300:
                 raise
             print(f"GitHub API rate limit reached; retrying in {delay} seconds.", file=sys.stderr)
@@ -181,29 +184,39 @@ def main():
         raise ValueError("GH_ACTIVITY_PAT is required")
     login = request_json(f"{API}/user", token)["login"]
     template = (ROOT / "templates" / "github-activity-tmpl.md").read_text(encoding="utf-8")
+    created = 0
+    failures = 0
     for index, (monday, sunday, report) in enumerate(pending):
         if index:
-            time.sleep(2)
-        activity, commits, issues = collect_activity(monday, login, token)
-        breakdown = daily_breakdown(monday, activity)
-        summary = ai_summary(os.environ.get("GITHUB_TOKEN", "").strip(), breakdown)
-        replacements = {
-            "{{w}}": str(monday.isocalendar().week),
-            "{{start_date}}": monday.isoformat(),
-            "{{end_date}}": sunday.isoformat(),
-            "{{summary}}": f"- Total commits: {commits}\n- Total closed issues: {issues}" + (f"\n\n{summary}" if summary else ""),
-            "{{daily_breakdown}}": breakdown,
-        }
-        content = template
-        for placeholder, value in replacements.items():
-            content = content.replace(placeholder, value)
+            time.sleep(6)
         try:
-            with report.open("x", encoding="utf-8") as file:
-                file.write(content)
-        except FileExistsError:
-            print(f"Report already exists: {report}")
-        else:
-            print(f"Created report: {report}")
+            activity, commits, issues = collect_activity(monday, login, token)
+            breakdown = daily_breakdown(monday, activity)
+            summary = ai_summary(os.environ.get("GITHUB_TOKEN", "").strip(), breakdown)
+            replacements = {
+                "{{w}}": str(monday.isocalendar().week),
+                "{{start_date}}": monday.isoformat(),
+                "{{end_date}}": sunday.isoformat(),
+                "{{summary}}": f"- Total commits: {commits}\n- Total closed issues: {issues}" + (f"\n\n{summary}" if summary else ""),
+                "{{daily_breakdown}}": breakdown,
+            }
+            content = template
+            for placeholder, value in replacements.items():
+                content = content.replace(placeholder, value)
+            try:
+                with report.open("x", encoding="utf-8") as file:
+                    file.write(content)
+            except FileExistsError:
+                print(f"Report already exists: {report}")
+            else:
+                created += 1
+                print(f"Created report: {report}")
+        except Exception as error:
+            failures += 1
+            week = monday.isocalendar().week
+            print(f"Error processing week {week}: {error}", file=sys.stderr)
+    if failures and not created:
+        raise RuntimeError("No reports were created")
 
 
 if __name__ == "__main__":
