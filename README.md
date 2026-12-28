@@ -37,7 +37,7 @@ Scheduled triggers are commented out by default in this template repository; bot
 
 ## GitHub Activity Report
 
-The **Create GitHub activity report** workflow can be run manually or, if its schedule is enabled, Mondays at 01:00 UTC. By default it reports the previous completed ISO week (Monday through Sunday, UTC). It groups authored commits and closed issues involving the authenticated user by day and repository, with totals. Reports are saved as `reports/github_week_<week>_<Monday YYYY-MM-DD>_<Sunday DD>.md`; existing files are never overwritten.
+The **Create GitHub activity report** workflow can be run manually or, if its schedule is enabled, Mondays at 01:00 UTC. By default it reports the previous completed ISO week (Monday through Sunday, UTC). It groups newly created personal and member-organization repositories, issues opened by the authenticated user, closed issues involving the user, and authored commits by day and repository, with totals and links to new repositories. Reports are saved as `reports/github_week_<week>_<Monday YYYY-MM-DD>_<Sunday DD>.md`; existing files are never overwritten.
 
 1. Create a personal access token for the account whose activity you want to report. Grant read access to repository contents and issues across the relevant personal, organization, and collaborator repositories. For a classic token, use `repo` and `read:org` scopes, and authorize it for organization SSO where required.
 2. Add it under **Settings → Secrets and variables → Actions → New repository secret** as `GH_ACTIVITY_PAT`. The workflow also needs Actions write permissions as described above.
@@ -45,7 +45,7 @@ The **Create GitHub activity report** workflow can be run manually or, if its sc
 
 The report is committed to this repository, so private repository names, commit messages and issue titles become visible to its readers. Use a private report repository and a suitably scoped token.
 
-Commits are fetched from repositories accessible to the token that were pushed to during or after the report week; closed issues are searched globally and within the user's organizations. Issue involvement reflects GitHub's search semantics and current issue state, not necessarily historical assignment. Search and API access are subject to GitHub's limits and token permissions; incomplete or oversized searches fail instead of silently writing a truncated report.
+Repository creation is checked across repositories accessible to the token; commits are fetched from those pushed to during or after the report week. Opened issues are searched globally by author, while closed issues are searched globally and within the user's organizations. Issue involvement reflects GitHub's search semantics and current issue state, not necessarily historical assignment. Search and API access are subject to GitHub's limits and token permissions; incomplete or oversized searches fail instead of silently writing a truncated report.
 
 During a backfill, failed weeks are logged and processing continues. If any reports are created, the workflow commits them; rerun the backfill to retry the missing weeks.
 

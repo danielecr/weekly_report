@@ -59,9 +59,9 @@ def pages(path, token, params=None):
         page += 1
 
 
-def search_issues(query, start, end, token):
+def search_issues(query, start, end, token, date_field="closed"):
     dates = f"{start:%Y-%m-%dT%H:%M:%SZ}..{end:%Y-%m-%dT%H:%M:%SZ}"
-    params = {"q": f"{query} closed:{dates}", "per_page": 100}
+    params = {"q": f"{query} {date_field}:{dates}", "per_page": 100}
     page = 1
     while True:
         params["page"] = page
@@ -72,8 +72,8 @@ def search_issues(query, start, end, token):
             if start == end:
                 raise RuntimeError("Too many issues search results in one second")
             middle = start + timedelta(seconds=int((end - start).total_seconds()) // 2)
-            yield from search_issues(query, start, middle, token)
-            yield from search_issues(query, middle + timedelta(seconds=1), end, token)
+            yield from search_issues(query, start, middle, token, date_field)
+            yield from search_issues(query, middle + timedelta(seconds=1), end, token, date_field)
             return
         yield from result["items"]
         if len(result["items"]) < 100 or page * 100 >= result["total_count"]:
@@ -106,6 +106,10 @@ def collect_activity(monday, login, token):
     activity = defaultdict(lambda: defaultdict(list))
     commits = set()
     issues = set()
+    opened_issues = set()
+    new_repositories = {}
+    orgs = [org["login"] for org in pages("/user/orgs", token)]
+    org_names = {org.lower() for org in orgs}
 
     repo_params = {
         "affiliation": "owner,collaborator,organization_member",
@@ -113,10 +117,18 @@ def collect_activity(monday, login, token):
         "direction": "desc",
     }
     for repository in pages("/user/repos", token, repo_params):
+        repo = repository["full_name"]
+        owner = repository.get("owner", {})
+        created_at = repository.get("created_at")
+        if created_at and (owner.get("login", "").lower() == login.lower() or
+                           (owner.get("type") == "Organization" and owner.get("login", "").lower() in org_names)):
+            created = datetime.fromisoformat(created_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+            if start <= created <= end:
+                new_repositories[repo] = repository["html_url"]
+                activity[created.date()][repo].append(f"- Created repository [{repo}]({repository['html_url']})")
         pushed_at = repository.get("pushed_at")
         if not pushed_at or datetime.fromisoformat(pushed_at.replace("Z", "+00:00")).astimezone(timezone.utc) < start:
-            break
-        repo = repository["full_name"]
+            continue
         commit_params = {
             "author": login,
             "since": start.isoformat().replace("+00:00", "Z"),
@@ -135,8 +147,7 @@ def collect_activity(monday, login, token):
                 raise
 
     issue_query = f"is:issue is:closed involves:{login}"
-    orgs = [None, *(org["login"] for org in pages("/user/orgs", token))]
-    for org in orgs:
+    for org in [None, *orgs]:
         query = f"{issue_query} org:{org}" if org else issue_query
         for item in search_issues(query, start, end, token):
             repo = item["repository_url"].removeprefix(f"{API}/repos/")
@@ -147,10 +158,24 @@ def collect_activity(monday, login, token):
             issues.add(key)
             title = " ".join(item["title"].splitlines())
             activity[day][repo].append(f"- Closed issue [#{item['number']}]({item['html_url']}): {title}")
-    return activity, len(commits), len(issues)
+    for item in search_issues(f"is:issue author:{login}", start, end, token, "created"):
+        repo = item["repository_url"].removeprefix(f"{API}/repos/")
+        key = (repo.lower(), item["number"])
+        day = utc_date(item["created_at"])
+        if key in opened_issues or not monday <= day <= monday + timedelta(days=6):
+            continue
+        opened_issues.add(key)
+        title = " ".join(item["title"].splitlines())
+        activity[day][repo].append(f"- Opened issue [#{item['number']}]({item['html_url']}): {title}")
+    return activity, len(commits), len(issues), len(opened_issues), new_repositories
 
 
 def daily_breakdown(monday, activity):
+    priorities = ("- Created repository ", "- Opened issue ", "- Closed issue ", "- Commit ")
+
+    def entry_key(entry):
+        return next((index for index, prefix in enumerate(priorities) if entry.startswith(prefix)), len(priorities)), entry
+
     lines = []
     for offset in range(7):
         day = monday + timedelta(days=offset)
@@ -158,7 +183,7 @@ def daily_breakdown(monday, activity):
         if not activity.get(day):
             lines.extend(["No activity.", ""])
         for repo, entries in sorted(activity.get(day, {}).items(), key=lambda item: item[0].lower()):
-            lines.extend([f"#### {repo}", "", *sorted(entries), ""])
+            lines.extend([f"#### {repo}", "", *sorted(entries, key=entry_key), ""])
     return "\n".join(lines).rstrip()
 
 
@@ -187,13 +212,17 @@ def main():
         if index:
             time.sleep(6)
         try:
-            activity, commits, issues = collect_activity(monday, login, token)
+            activity, commits, issues, opened, repositories = collect_activity(monday, login, token)
             breakdown = daily_breakdown(monday, activity)
+            repo_links = ", ".join(f"[{repo}]({url})" for repo, url in sorted(repositories.items(), key=lambda item: item[0].lower()))
+            repo_summary = f"- New repositories created: {len(repositories)}"
+            if repo_links:
+                repo_summary += f" ({repo_links})"
             replacements = {
                 "{{w}}": str(monday.isocalendar().week),
                 "{{start_date}}": monday.isoformat(),
                 "{{end_date}}": sunday.isoformat(),
-                "{{summary}}": f"- Total commits: {commits}\n- Total closed issues: {issues}",
+                "{{summary}}": f"{repo_summary}\n- Total opened issues: {opened}\n- Total closed issues: {issues}\n- Total commits: {commits}",
                 "{{daily_breakdown}}": breakdown,
             }
             content = template
