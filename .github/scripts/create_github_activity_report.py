@@ -13,6 +13,79 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 API = "https://api.github.com"
+COMMIT_PATTERN = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\([^)]+\))?!?:\s*(?P<desc>.+)$")
+COMMIT_CATEGORIES = {
+    "feat": "Features",
+    "fix": "Bug Fixes",
+    "ci": "CI/CD",
+    "docs": "Documentation",
+    "refactor": "Refactoring",
+    "test": "Tests",
+    "chore": "Chores",
+    "perf": "Performance",
+    "build": "Build",
+    "style": "Styling",
+    "revert": "Reverts",
+}
+
+
+def categorize_commit(message):
+    match = COMMIT_PATTERN.fullmatch(message)
+    if not match:
+        return "other", "Other"
+    commit_type = match.group("type").lower()
+    return commit_type, COMMIT_CATEGORIES.get(commit_type, "Other")
+
+
+def render_bar_chart(values, show_percent=False):
+    if not values or not any(values.values()):
+        return "```text\nNo activity to chart.\n```"
+    label_width = max(len(label) for label in values)
+    maximum = max(values.values())
+    total = sum(values.values())
+    lines = []
+    for label, count in sorted(values.items(), key=lambda item: (-item[1], item[0].lower())):
+        bar = "█" * max(1, round(count / maximum * 24)) if count else ""
+        suffix = f"  {count}"
+        if show_percent:
+            suffix += f" ({count / total * 100:.1f}%)"
+        lines.append(f"{label.ljust(label_width)} | {bar}{suffix}")
+    return "```text\n" + "\n".join(lines) + "\n```"
+
+
+def weekly_summary(commits, releases, opened, closed, repositories, category_counts, repository_commit_counts):
+    activity_chart = render_bar_chart({
+        "Commits": commits,
+        "Releases": releases,
+        "Opened Issues": opened,
+        "Closed Issues": closed,
+        "New Repos": len(repositories),
+    })
+    repo_links = ", ".join(
+        f"[{repo}]({url})" for repo, url in sorted(repositories.items(), key=lambda item: item[0].lower())
+    )
+    repository_summary = f"- New repositories created: {len(repositories)}"
+    if repo_links:
+        repository_summary += f" ({repo_links})"
+    return "\n".join([
+        repository_summary,
+        f"- Total opened issues: {opened}",
+        f"- Total closed issues: {closed}",
+        f"- Total commits: {commits}",
+        f"- Total releases: {releases}",
+        "",
+        "### Activity Overview",
+        "",
+        activity_chart,
+        "",
+        "### Commits by Category",
+        "",
+        render_bar_chart(category_counts, show_percent=True),
+        "",
+        "### Commits by Repository",
+        "",
+        render_bar_chart(repository_commit_counts),
+    ])
 
 
 def request_json(url, token, payload=None):
@@ -108,6 +181,9 @@ def collect_activity(monday, login, token):
     issues = set()
     opened_issues = set()
     new_repositories = {}
+    releases = set()
+    category_counts = defaultdict(int)
+    repository_commit_counts = defaultdict(int)
     orgs = [org["login"] for org in pages("/user/orgs", token)]
     org_names = {org.lower() for org in orgs}
 
@@ -127,6 +203,29 @@ def collect_activity(monday, login, token):
                 new_repositories[repo] = repository["html_url"]
                 activity[created.date()][repo].append(f"- Created repository [{repo}]({repository['html_url']})")
         pushed_at = repository.get("pushed_at")
+        is_active = bool(
+            (pushed_at and datetime.fromisoformat(pushed_at.replace("Z", "+00:00")).astimezone(timezone.utc) >= start)
+            or (created_at and datetime.fromisoformat(created_at.replace("Z", "+00:00")).astimezone(timezone.utc) >= start)
+        )
+        if is_active:
+            for item in pages(f"/repos/{quote(repo, safe='/')}/releases", token):
+                if item.get("draft"):
+                    continue
+                published = item.get("published_at") or item.get("created_at")
+                if not published:
+                    continue
+                published_at = datetime.fromisoformat(published.replace("Z", "+00:00")).astimezone(timezone.utc)
+                if not start <= published_at <= end:
+                    continue
+                release_key = item.get("id", (repo.lower(), item.get("tag_name"), published))
+                if release_key in releases:
+                    continue
+                releases.add(release_key)
+                tag = item.get("tag_name") or ""
+                name = item.get("name") or tag
+                activity[published_at.date()][repo].append(
+                    f"- Release [`{tag}`]({item['html_url']}): {name}"
+                )
         if not pushed_at or datetime.fromisoformat(pushed_at.replace("Z", "+00:00")).astimezone(timezone.utc) < start:
             continue
         commit_params = {
@@ -141,7 +240,12 @@ def collect_activity(monday, login, token):
                 if monday <= day <= monday + timedelta(days=6) and key not in commits:
                     commits.add(key)
                     message = item["commit"]["message"].splitlines()[0]
-                    activity[day][repo].append(f"- Commit [`{key[:7]}`]({item['html_url']}): {message}")
+                    commit_type, category = categorize_commit(message)
+                    category_counts[category] += 1
+                    repository_commit_counts[repo] += 1
+                    activity[day][repo].append(
+                        f"- [{commit_type}] Commit [`{key[:7]}`]({item['html_url']}): {message}"
+                    )
         except HTTPError as error:
             if error.code != 409:
                 raise
@@ -167,11 +271,12 @@ def collect_activity(monday, login, token):
         opened_issues.add(key)
         title = " ".join(item["title"].splitlines())
         activity[day][repo].append(f"- Opened issue [#{item['number']}]({item['html_url']}): {title}")
-    return activity, len(commits), len(issues), len(opened_issues), new_repositories
+    return (activity, len(commits), len(issues), len(opened_issues), new_repositories,
+            len(releases), dict(category_counts), dict(repository_commit_counts))
 
 
 def daily_breakdown(monday, activity):
-    priorities = ("- Created repository ", "- Opened issue ", "- Closed issue ", "- Commit ")
+    priorities = ("- Created repository ", "- Release ", "- Opened issue ", "- Closed issue ", "- [")
 
     def entry_key(entry):
         return next((index for index, prefix in enumerate(priorities) if entry.startswith(prefix)), len(priorities)), entry
@@ -212,17 +317,16 @@ def main():
         if index:
             time.sleep(6)
         try:
-            activity, commits, issues, opened, repositories = collect_activity(monday, login, token)
+            (activity, commits, issues, opened, repositories, releases,
+             category_counts, repository_commit_counts) = collect_activity(monday, login, token)
             breakdown = daily_breakdown(monday, activity)
-            repo_links = ", ".join(f"[{repo}]({url})" for repo, url in sorted(repositories.items(), key=lambda item: item[0].lower()))
-            repo_summary = f"- New repositories created: {len(repositories)}"
-            if repo_links:
-                repo_summary += f" ({repo_links})"
             replacements = {
                 "{{w}}": str(monday.isocalendar().week),
                 "{{start_date}}": monday.isoformat(),
                 "{{end_date}}": sunday.isoformat(),
-                "{{summary}}": f"{repo_summary}\n- Total opened issues: {opened}\n- Total closed issues: {issues}\n- Total commits: {commits}",
+                "{{summary}}": weekly_summary(
+                    commits, releases, opened, issues, repositories, category_counts, repository_commit_counts
+                ),
                 "{{daily_breakdown}}": breakdown,
             }
             content = template
