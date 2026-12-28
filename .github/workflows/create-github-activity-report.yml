@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: write
-  models: read
 
 concurrency:
   group: create-weekly-report
@@ -30,7 +29,6 @@ jobs:
       - name: Create activity report
         env:
           GH_ACTIVITY_PAT: ${{ secrets.GH_ACTIVITY_PAT }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_WEEKS: ${{ github.event.inputs.weeks }}
           TARGET_YEAR: ${{ github.event.inputs.year }}
         run: python3 .github/scripts/create_github_activity_report.py

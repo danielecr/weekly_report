@@ -37,15 +37,15 @@ Scheduled triggers are commented out by default in this template repository; bot
 
 ## GitHub Activity Report
 
-The **Create GitHub activity report** workflow can be run manually or, if its schedule is enabled, Mondays at 01:00 UTC. By default it reports the previous completed ISO week (Monday through Sunday, UTC). It groups authored commits by committer date and closed issues involving the authenticated user by day and repository, with totals and an optional AI summary. Reports are saved as `reports/github_week_<week>_<Monday YYYY-MM-DD>_<Sunday DD>.md`; existing files are never overwritten.
+The **Create GitHub activity report** workflow can be run manually or, if its schedule is enabled, Mondays at 01:00 UTC. By default it reports the previous completed ISO week (Monday through Sunday, UTC). It groups authored commits and closed issues involving the authenticated user by day and repository, with totals. Reports are saved as `reports/github_week_<week>_<Monday YYYY-MM-DD>_<Sunday DD>.md`; existing files are never overwritten.
 
 1. Create a personal access token for the account whose activity you want to report. Grant read access to repository contents and issues across the relevant personal, organization, and collaborator repositories. For a classic token, use `repo` and `read:org` scopes, and authorize it for organization SSO where required.
-2. Add it under **Settings → Secrets and variables → Actions → New repository secret** as `GH_ACTIVITY_PAT`. The workflow also needs Actions write permissions as described above. GitHub Models was retired on July 30, 2026, so the existing AI summary integration is unavailable; reports still include the totals and breakdown.
+2. Add it under **Settings → Secrets and variables → Actions → New repository secret** as `GH_ACTIVITY_PAT`. The workflow also needs Actions write permissions as described above.
 3. To backfill, open **Actions → Create GitHub activity report → Run workflow**. Enter `48` for one ISO week or `44-52` for an inclusive range. Optionally enter the ISO year (for example `2026`); otherwise the current ISO year is used. Leave weeks blank for the previous completed week, including across year boundaries. Ranges must be within one ISO year; invalid weeks fail rather than producing a report.
 
-The report is committed to this repository, so private repository names, commit messages and issue titles become visible to its readers. Use a private report repository and a suitably scoped token. Omit `GITHUB_TOKEN` when running the script locally to skip the unavailable AI summary.
+The report is committed to this repository, so private repository names, commit messages and issue titles become visible to its readers. Use a private report repository and a suitably scoped token.
 
-GitHub search indexes commits on default branches and can omit unindexed activity. Issue involvement reflects GitHub's search semantics and current issue state, not necessarily historical assignment. Search and API access are subject to GitHub's limits and token permissions; incomplete or oversized searches fail instead of silently writing a truncated report.
+Commits are fetched from repositories accessible to the token that were pushed to during or after the report week; closed issues are searched globally and within the user's organizations. Issue involvement reflects GitHub's search semantics and current issue state, not necessarily historical assignment. Search and API access are subject to GitHub's limits and token permissions; incomplete or oversized searches fail instead of silently writing a truncated report.
 
 During a backfill, failed weeks are logged and processing continues. If any reports are created, the workflow commits them; rerun the backfill to retry the missing weeks.
 
