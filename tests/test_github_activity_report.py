@@ -57,6 +57,19 @@ class ActivityReportTests(unittest.TestCase):
             result = list(report.search_issues("is:issue", start, end, "token"))
         self.assertEqual(result, ["2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z"])
 
+    def test_opened_issue_search_splits_oversized_results(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2026, 1, 1, 0, 0, 1, tzinfo=timezone.utc)
+
+        def fake_request(url, token):
+            query = parse_qs(urlparse(url).query)["q"][0]
+            low, high = query.split("created:")[1].split("..")
+            return {"total_count": 1001 if low != high else 1, "incomplete_results": False, "items": [low]}
+
+        with patch.object(report, "request_json", side_effect=fake_request):
+            result = list(report.search_issues("is:issue author:me", start, end, "token", "created"))
+        self.assertEqual(result, ["2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z"])
+
     def test_collection_groups_private_org_commits_and_skips_stale_repositories(self):
         repos = ["me/personal", "my-org/wp-site", "other/collaborator"]
         repositories = [
@@ -91,12 +104,14 @@ class ActivityReportTests(unittest.TestCase):
                 repo = parsed.path.removeprefix("/repos/").removesuffix("/commits")
                 return [commits[repos.index(repo)]]
             if parsed.path == "/search/issues":
+                if " created:" in params["q"][0]:
+                    return {"total_count": 0, "incomplete_results": False, "items": []}
                 return {"total_count": len(issues), "incomplete_results": False, "items": issues}
             self.fail(f"Unexpected request: {url}")
 
         with patch.object(report, "request_json", side_effect=fake_request):
-            activity, commit_count, issue_count = report.collect_activity(date(2026, 1, 5), "me", "token")
-        self.assertEqual((commit_count, issue_count), (3, 3))
+            activity, commit_count, issue_count, opened_count, new_repos = report.collect_activity(date(2026, 1, 5), "me", "token")
+        self.assertEqual((commit_count, issue_count, opened_count, new_repos), (3, 3, 0, {}))
         repo_request = next(params for path, params in calls if path == "/user/repos")
         self.assertEqual(repo_request["affiliation"], ["owner,collaborator,organization_member"])
         self.assertEqual(repo_request["sort"], ["pushed"])
@@ -115,6 +130,7 @@ class ActivityReportTests(unittest.TestCase):
         self.assertEqual(issue_queries, [
             "is:issue is:closed involves:me closed:2026-01-05T00:00:00Z..2026-01-11T23:59:59Z",
             "is:issue is:closed involves:me org:my-org closed:2026-01-05T00:00:00Z..2026-01-11T23:59:59Z",
+            "is:issue author:me created:2026-01-05T00:00:00Z..2026-01-11T23:59:59Z",
         ])
         breakdown = report.daily_breakdown(date(2026, 1, 5), activity)
         tuesday = breakdown.split("### Tuesday, 2026-01-06\n\n")[1].split("### Wednesday")[0]
@@ -126,7 +142,7 @@ class ActivityReportTests(unittest.TestCase):
         self.assertEqual(breakdown.count("- Closed issue "), 3)
         self.assertEqual(breakdown.count("### Sunday"), 1)
 
-    def test_active_repository_pagination_stops_at_stale_push(self):
+    def test_repository_pagination_continues_after_stale_push(self):
         repositories = [
             {"full_name": "me/active", "pushed_at": "2026-01-05T00:00:00Z"},
             {"full_name": "me/stale", "pushed_at": "2026-01-04T23:59:59Z"},
@@ -139,20 +155,20 @@ class ActivityReportTests(unittest.TestCase):
             params = parse_qs(parsed.query)
             calls.append((parsed.path, params))
             if parsed.path == "/user/repos":
-                return repositories if params["page"] == ["1"] else self.fail("Requested a later repository page")
+                return repositories if params["page"] == ["1"] else []
             if parsed.path == "/user/orgs":
                 return []
-            if parsed.path == "/repos/me/active/commits":
+            if parsed.path.endswith("/commits"):
                 return []
             if parsed.path == "/search/issues":
                 return {"total_count": 0, "incomplete_results": False, "items": []}
             self.fail(f"Unexpected request: {url}")
 
         with patch.object(report, "request_json", side_effect=fake_request):
-            activity, commit_count, issue_count = report.collect_activity(date(2026, 1, 5), "me", "token")
-        self.assertEqual((activity, commit_count, issue_count), ({}, 0, 0))
-        self.assertEqual([path for path, _ in calls if path == "/user/repos"], ["/user/repos"])
-        self.assertEqual([path for path, _ in calls if path.endswith("/commits")], ["/repos/me/active/commits"])
+            activity, commit_count, issue_count, opened_count, new_repos = report.collect_activity(date(2026, 1, 5), "me", "token")
+        self.assertEqual((activity, commit_count, issue_count, opened_count, new_repos), ({}, 0, 0, 0, {}))
+        self.assertEqual(len([path for path, _ in calls if path == "/user/repos"]), 2)
+        self.assertNotIn("/repos/me/stale/commits", [path for path, _ in calls])
 
     def test_empty_repository_is_skipped(self):
         def fake_request(url, token):
@@ -168,7 +184,77 @@ class ActivityReportTests(unittest.TestCase):
             self.fail(f"Unexpected request: {url}")
 
         with patch.object(report, "request_json", side_effect=fake_request):
-            self.assertEqual(report.collect_activity(date(2026, 1, 5), "me", "token"), ({}, 0, 0))
+            self.assertEqual(report.collect_activity(date(2026, 1, 5), "me", "token"), ({}, 0, 0, 0, {}))
+
+    def test_created_repositories_and_opened_closed_issue(self):
+        monday = date(2026, 1, 5)
+        repositories = [
+            {"full_name": "me/new", "owner": {"login": "ME", "type": "User"},
+             "created_at": "2026-01-05T00:00:00Z", "pushed_at": "2026-01-05T01:00:00Z",
+             "html_url": "https://github.com/me/new"},
+            {"full_name": "org/empty", "owner": {"login": "org", "type": "Organization"},
+             "created_at": "2026-01-11T23:59:59Z", "pushed_at": None,
+             "html_url": "https://github.com/org/empty"},
+            {"full_name": "other/collab", "owner": {"login": "other", "type": "User"},
+             "created_at": "2026-01-06T00:00:00Z", "pushed_at": None,
+             "html_url": "https://github.com/other/collab"},
+            {"full_name": "me/outside", "owner": {"login": "me", "type": "User"},
+             "created_at": "2026-01-12T00:00:00Z", "pushed_at": None,
+             "html_url": "https://github.com/me/outside"},
+        ]
+        issue = {"number": 7, "repository_url": "https://api.github.com/repos/me/new",
+                 "created_at": "2026-01-05T02:00:00Z", "closed_at": "2026-01-05T03:00:00Z",
+                 "title": "Issue\ntitle", "html_url": "https://github.com/me/new/issues/7"}
+        commit = {"sha": "123456789", "commit": {"committer": {"date": "2026-01-05T04:00:00Z"},
+                  "message": "Commit"}, "html_url": "https://github.com/me/new/commit/123456789"}
+
+        def fake_request(url, token):
+            parsed = urlparse(url)
+            if parsed.path == "/user/repos":
+                return repositories
+            if parsed.path == "/user/orgs":
+                return [{"login": "org"}]
+            if parsed.path == "/repos/me/new/commits":
+                return [commit]
+            if parsed.path == "/search/issues":
+                return {"total_count": 2, "incomplete_results": False, "items": [issue, issue]}
+            self.fail(f"Unexpected request: {url}")
+
+        with patch.object(report, "request_json", side_effect=fake_request):
+            activity, commits, closed, opened, new_repos = report.collect_activity(monday, "me", "token")
+        self.assertEqual((commits, closed, opened), (1, 1, 1))
+        self.assertEqual(new_repos, {"me/new": "https://github.com/me/new",
+                                     "org/empty": "https://github.com/org/empty"})
+        breakdown = report.daily_breakdown(monday, activity)
+        self.assertIn(
+            "#### me/new\n\n"
+            "- Created repository [me/new](https://github.com/me/new)\n"
+            "- Opened issue [#7](https://github.com/me/new/issues/7): Issue title\n"
+            "- Closed issue [#7](https://github.com/me/new/issues/7): Issue title\n"
+            "- Commit [`1234567`](https://github.com/me/new/commit/123456789): Commit",
+            breakdown,
+        )
+        self.assertIn("### Sunday, 2026-01-11\n\n#### org/empty\n\n"
+                      "- Created repository [org/empty](https://github.com/org/empty)", breakdown)
+
+    def test_opened_and_closed_issue_on_different_utc_days(self):
+        issue = {"number": 7, "repository_url": "https://api.github.com/repos/me/new",
+                 "created_at": "2026-01-05T23:30:00-02:00", "closed_at": "2026-01-08T01:00:00Z",
+                 "title": "Issue", "html_url": "https://github.com/me/new/issues/7"}
+
+        def fake_request(url, token):
+            parsed = urlparse(url)
+            if parsed.path in ("/user/repos", "/user/orgs"):
+                return []
+            if parsed.path == "/search/issues":
+                return {"total_count": 1, "incomplete_results": False, "items": [issue]}
+            self.fail(f"Unexpected request: {url}")
+
+        with patch.object(report, "request_json", side_effect=fake_request):
+            activity, _, closed, opened, _ = report.collect_activity(date(2026, 1, 5), "me", "token")
+        self.assertEqual((closed, opened), (1, 1))
+        self.assertIn("- Opened issue [#7]", activity[date(2026, 1, 6)]["me/new"][0])
+        self.assertIn("- Closed issue [#7]", activity[date(2026, 1, 8)]["me/new"][0])
 
     def test_request_authentication(self):
         response = io.BytesIO(json.dumps({"choices": []}).encode())
@@ -220,14 +306,56 @@ class ActivityReportTests(unittest.TestCase):
             env = {"TARGET_WEEKS": "1-2", "TARGET_YEAR": "2026", "GH_ACTIVITY_PAT": "example-token"}
             with patch.object(report, "ROOT", root), patch.dict(report.os.environ, env, clear=True), \
                  patch.object(report, "request_json", return_value={"login": "me"}), \
-                 patch.object(report, "collect_activity", return_value=({}, 0, 0)) as collect:
+                 patch.object(report, "collect_activity", return_value=({}, 0, 0, 0, {"me/new": "https://github.com/me/new"})) as collect:
                 report.main()
             self.assertEqual(existing.read_text(encoding="utf-8"), "unchanged")
             self.assertEqual(collect.call_count, 1)
             content = (root / "reports" / "github_week_2_2026-01-05_11.md").read_text(encoding="utf-8")
             self.assertIn("# GitHub Activity - Week 2 (2026-01-05 to 2026-01-11)", content)
-            self.assertIn("- Total commits: 0\n- Total closed issues: 0", content)
+            self.assertIn("- New repositories created: 1 ([me/new](https://github.com/me/new))\n"
+                          "- Total opened issues: 0\n- Total closed issues: 0\n- Total commits: 0", content)
             self.assertIn("### Sunday, 2026-01-11", content)
+
+    def test_main_writes_collected_milestones(self):
+        repository = {"full_name": "me/new", "owner": {"login": "me", "type": "User"},
+                      "created_at": "2026-01-05T00:00:00Z", "pushed_at": None,
+                      "html_url": "https://github.com/me/new"}
+        issue = {"number": 7, "repository_url": "https://api.github.com/repos/me/new",
+                 "created_at": "2026-01-06T00:00:00Z", "closed_at": "2026-01-07T00:00:00Z",
+                 "title": "Issue", "html_url": "https://github.com/me/new/issues/7"}
+
+        def fake_request(url, token):
+            path = urlparse(url).path
+            if path == "/user":
+                return {"login": "me"}
+            if path == "/user/repos":
+                return [repository]
+            if path == "/user/orgs":
+                return []
+            if path == "/search/issues":
+                return {"total_count": 1, "incomplete_results": False, "items": [issue]}
+            self.fail(f"Unexpected request: {url}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "templates").mkdir()
+            (root / "reports").mkdir()
+            (root / "templates" / "github-activity-tmpl.md").write_text(
+                (ROOT / "templates" / "github-activity-tmpl.md").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            env = {"TARGET_WEEKS": "2", "TARGET_YEAR": "2026", "GH_ACTIVITY_PAT": "token"}
+            with patch.object(report, "ROOT", root), patch.dict(report.os.environ, env, clear=True), \
+                 patch.object(report, "request_json", side_effect=fake_request):
+                report.main()
+            content = (root / "reports" / "github_week_2_2026-01-05_11.md").read_text(encoding="utf-8")
+        self.assertIn("- New repositories created: 1 ([me/new](https://github.com/me/new))\n"
+                      "- Total opened issues: 1\n- Total closed issues: 1\n- Total commits: 0", content)
+        self.assertIn("### Monday, 2026-01-05\n\n#### me/new\n\n"
+                      "- Created repository [me/new](https://github.com/me/new)", content)
+        self.assertIn("### Tuesday, 2026-01-06\n\n#### me/new\n\n"
+                      "- Opened issue [#7](https://github.com/me/new/issues/7): Issue", content)
+        self.assertIn("### Wednesday, 2026-01-07\n\n#### me/new\n\n"
+                      "- Closed issue [#7](https://github.com/me/new/issues/7): Issue", content)
 
     def test_main_continues_after_failure_and_fails_if_nothing_created(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -238,7 +366,7 @@ class ActivityReportTests(unittest.TestCase):
             env = {"TARGET_WEEKS": "1-3", "TARGET_YEAR": "2026", "GH_ACTIVITY_PAT": "token"}
             with patch.object(report, "ROOT", root), patch.dict(report.os.environ, env, clear=True), \
                  patch.object(report, "request_json", return_value={"login": "me"}), \
-                 patch.object(report, "collect_activity", side_effect=[({}, 0, 0), RuntimeError("limited"), ({}, 0, 0)]) as collect, \
+                 patch.object(report, "collect_activity", side_effect=[({}, 0, 0, 0, {}), RuntimeError("limited"), ({}, 0, 0, 0, {})]) as collect, \
                  patch.object(report.time, "sleep") as sleep, patch("sys.stderr", new_callable=io.StringIO) as stderr:
                 report.main()
             self.assertEqual(collect.call_count, 3)
