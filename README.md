@@ -1,10 +1,12 @@
 # Weekly Report Automation
 
-A lightweight, zero-dependency automation that generates a fresh Markdown weekly report every Monday morning using **Python** and **GitHub Actions**.
+A lightweight, zero-dependency automation that generates Markdown weekly reports using **Python** and **GitHub Actions**.
+
+Scheduled triggers are commented out by default in this template repository; both workflows can still be run manually. After creating a repository from the template, enable either schedule by removing the `#` from its `schedule:` and `- cron:` lines in `.github/workflows/create-weekly-report.yml` or `.github/workflows/create-github-activity-report.yml`, then commit the change to the default branch.
 
 ## How It Works
 
-1. **Schedule:** Every Monday at `00:00 UTC` (or manually via `workflow_dispatch`), a GitHub Action triggers the workflow.
+1. **Trigger:** Run the workflow manually via `workflow_dispatch`, or enable its schedule to run every Monday at `00:00 UTC`.
 2. **Generation:** A standalone Python script reads `templates/week-report-tmpl.md`, calculates the current ISO week number and exact dates (Monday to Sunday), and populates the placeholders.
 3. **Commit:** The generated file is saved under `reports/week_XX_YYYY-MM-DD_DD.md` and automatically committed to the repository. Existing files are never overwritten.
 
@@ -35,7 +37,7 @@ A lightweight, zero-dependency automation that generates a fresh Markdown weekly
 
 ## GitHub Activity Report
 
-The **Create GitHub activity report** workflow runs Mondays at 01:00 UTC and reports the previous completed ISO week (Monday through Sunday, UTC). It groups authored commits and issues closed by or currently assigned to the authenticated user by day and repository, with totals and an optional AI summary. Reports are saved as `reports/github_week_<week>_<Monday YYYY-MM-DD>_<Sunday DD>.md`; existing files are never overwritten.
+The **Create GitHub activity report** workflow can be run manually or, if its schedule is enabled, Mondays at 01:00 UTC. By default it reports the previous completed ISO week (Monday through Sunday, UTC). It groups authored commits and issues closed by or currently assigned to the authenticated user by day and repository, with totals and an optional AI summary. Reports are saved as `reports/github_week_<week>_<Monday YYYY-MM-DD>_<Sunday DD>.md`; existing files are never overwritten.
 
 1. Create a personal access token for the account whose activity you want to report. Grant read access to repository contents and issues across the relevant public and private repositories (for a classic token, `repo` covers private repositories; authorize it for organizations using SSO where required).
 2. Add it under **Settings → Secrets and variables → Actions → New repository secret** as `GH_ACTIVITY_PAT`. The workflow also needs Actions write permissions as described above. GitHub Models uses the workflow's `GITHUB_TOKEN` with `models: read`; if unavailable, the report still includes the totals and breakdown.

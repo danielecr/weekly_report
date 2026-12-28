@@ -1,8 +1,8 @@
 name: Create GitHub activity report
 
 on:
-  schedule:
-    - cron: "0 1 * * 1"
+  # schedule:
+  #   - cron: "0 1 * * 1"
   workflow_dispatch:
     inputs:
       weeks:
