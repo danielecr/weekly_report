@@ -23,20 +23,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Calculate next version
-        id: version
+      - name: Install git-cliff
         uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
-          args: --bumped-version
-        env:
-          OUTPUT: /dev/null
+          args: --version
 
       - name: Check release version
         id: check
-        env:
-          NEXT_VERSION: ${{ steps.version.outputs.content }}
         run: |
-          VERSION=$(echo "$NEXT_VERSION" | tr -d '[:space:]')
+          VERSION=$(git-cliff --bumped-version | tr -d '[:space:]')
           echo "Detected version: $VERSION"
           if [[ -z "$VERSION" ]] || git rev-parse --verify --quiet "refs/tags/$VERSION" >/dev/null; then
             echo "No new release to publish"
@@ -45,21 +40,13 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
 
-      - name: Generate changelog & release notes
+      - name: Generate changelog
         if: steps.check.outputs.publish == 'true'
-        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
-        with:
-          args: --bump
-        env:
-          OUTPUT: CHANGELOG.md
+        run: git-cliff --bump -o CHANGELOG.md
 
       - name: Extract release notes
         if: steps.check.outputs.publish == 'true'
-        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
-        with:
-          args: --latest --strip header
-        env:
-          OUTPUT: ${{ runner.temp }}/release-notes.md
+        run: git-cliff --latest --strip header -o "$RUNNER_TEMP/release-notes.md"
 
       - name: Commit, tag and publish release
         if: steps.check.outputs.publish == 'true'
@@ -68,7 +55,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
           git add CHANGELOG.md
           git commit -m "chore(release): prepare for ${VERSION}"
           git tag "$VERSION"
