@@ -24,9 +24,9 @@ jobs:
           fetch-depth: 0
 
       - name: Install git-cliff
-        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        uses: taiki-e/install-action@v2
         with:
-          args: --version
+          tool: git-cliff
 
       - name: Check release version
         id: check
