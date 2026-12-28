@@ -49,6 +49,10 @@ Repository creation is checked across repositories accessible to the token; comm
 
 During a backfill, failed weeks are logged and processing continues. If any reports are created, the workflow commits them; rerun the backfill to retry the missing weeks.
 
+## Releases & Changelog
+
+When a pull request is merged into `main`, git-cliff generates `CHANGELOG.md` from Conventional Commits and automatically publishes the next SemVer tag and GitHub Release.
+
 ## License
 
 MIT — Feel free to fork, modify, and use it however you like!
