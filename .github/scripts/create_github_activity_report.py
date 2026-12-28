@@ -25,8 +25,25 @@ def request_json(url, token, payload=None):
     if payload is not None:
         headers["Content-Type"] = "application/json"
     request = Request(url, headers=headers, data=json.dumps(payload).encode() if payload is not None else None)
-    with urlopen(request, timeout=60) as response:
-        return json.load(response)
+    for attempt in range(3):
+        try:
+            with urlopen(request, timeout=60) as response:
+                return json.load(response)
+        except HTTPError as error:
+            if payload is not None or attempt == 2:
+                raise
+            retry_after = error.headers.get("Retry-After")
+            reset = error.headers.get("X-RateLimit-Reset")
+            limited = error.code == 429 or (error.code == 403 and (
+                retry_after or error.headers.get("X-RateLimit-Remaining") == "0"
+            ))
+            if not limited:
+                raise
+            delay = int(retry_after) if retry_after else max(1, int(reset) - int(time.time()) + 1) if reset else 60
+            if delay > 300:
+                raise
+            print(f"GitHub API rate limit reached; retrying in {delay} seconds.", file=sys.stderr)
+            time.sleep(delay)
 
 
 def pages(path, token, params=None):
@@ -147,7 +164,10 @@ def ai_summary(token, breakdown):
     }
     try:
         result = request_json(MODELS, token, payload)
-        return result["choices"][0]["message"]["content"].strip()
+        content = result["choices"][0]["message"]["content"]
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Empty AI summary")
+        return content.strip()
     except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError, IndexError, TypeError) as error:
         print(f"Warning: AI summary unavailable ({type(error).__name__}); continuing without it.", file=sys.stderr)
         return ""
