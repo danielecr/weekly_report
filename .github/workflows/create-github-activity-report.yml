@@ -1,0 +1,47 @@
+name: Create GitHub activity report
+
+on:
+  schedule:
+    - cron: "0 1 * * 1"
+  workflow_dispatch:
+    inputs:
+      weeks:
+        description: "ISO week or inclusive range (for example 48 or 44-52); blank for last week"
+        required: false
+        type: string
+      year:
+        description: "ISO year (defaults to current ISO year for backfills)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  models: read
+
+concurrency:
+  group: create-weekly-report
+  cancel-in-progress: false
+
+jobs:
+  create-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Create activity report
+        env:
+          GH_ACTIVITY_PAT: ${{ secrets.GH_ACTIVITY_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_WEEKS: ${{ github.event.inputs.weeks }}
+          TARGET_YEAR: ${{ github.event.inputs.year }}
+        run: python3 .github/scripts/create_github_activity_report.py
+      - name: Commit reports
+        run: |
+          git add reports/
+          if git diff --cached --quiet; then
+            echo "Reports already exist"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Create GitHub activity report"
+          git push origin "HEAD:$GITHUB_REF_NAME"
