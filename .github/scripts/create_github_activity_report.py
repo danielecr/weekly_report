@@ -60,6 +60,8 @@ def pages(path, token, params=None):
 def search(kind, query, date_field, start, end, token):
     dates = f"{start:%Y-%m-%dT%H:%M:%SZ}..{end:%Y-%m-%dT%H:%M:%SZ}"
     params = {"q": f"{query} {date_field}:{dates}", "per_page": 100}
+    if kind == "commits":
+        params.update({"sort": "committer-date", "order": "asc"})
     page = 1
     while True:
         params["page"] = page
@@ -104,38 +106,25 @@ def collect_activity(monday, login, token):
     activity = defaultdict(lambda: defaultdict(list))
     commits = set()
     issues = set()
-    repositories = {repo["full_name"] for repo in pages(
-        "/user/repos", token, {"affiliation": "owner,collaborator,organization_member"}
-    )}
 
-    for item in search("issues", f"is:issue is:closed assignee:{login}", "closed", start, end, token):
-        repositories.add(item["repository_url"].removeprefix(f"{API}/repos/"))
-
-    for item in search("commits", f"author:{login}", "author-date", start, end, token):
+    for item in search("commits", f"author:{login}", "committer-date", start, end, token):
         repo = item["repository"]["full_name"]
-        repositories.add(repo)
-        day = utc_date(item["commit"]["author"]["date"])
-        key = (repo.lower(), item["sha"])
+        day = utc_date(item["commit"]["committer"]["date"])
+        key = item["sha"]
         if monday <= day <= monday + timedelta(days=6) and key not in commits:
             commits.add(key)
             message = item["commit"]["message"].splitlines()[0]
             activity[day][repo].append(f"- Commit [`{item['sha'][:7]}`]({item['html_url']}): {message}")
 
-    for repo in sorted(repositories, key=str.lower):
-        for item in search("issues", f"repo:{repo} is:issue is:closed", "closed", start, end, token):
-            key = (repo.lower(), item["number"])
-            day = utc_date(item["closed_at"])
-            if key in issues or not monday <= day <= monday + timedelta(days=6):
-                continue
-            assigned = any(user["login"].lower() == login.lower() for user in item.get("assignees", []))
-            if not assigned:
-                detail = request_json(f"{API}/repos/{repo}/issues/{item['number']}", token)
-                closed_by = detail.get("closed_by") or {}
-                if closed_by.get("login", "").lower() != login.lower():
-                    continue
-            issues.add(key)
-            title = " ".join(item["title"].splitlines())
-            activity[day][repo].append(f"- Closed issue [#{item['number']}]({item['html_url']}): {title}")
+    for item in search("issues", f"is:issue is:closed involves:{login}", "closed", start, end, token):
+        repo = item["repository_url"].removeprefix(f"{API}/repos/")
+        key = (repo.lower(), item["number"])
+        day = utc_date(item["closed_at"])
+        if key in issues or not monday <= day <= monday + timedelta(days=6):
+            continue
+        issues.add(key)
+        title = " ".join(item["title"].splitlines())
+        activity[day][repo].append(f"- Closed issue [#{item['number']}]({item['html_url']}): {title}")
     return activity, len(commits), len(issues)
 
 

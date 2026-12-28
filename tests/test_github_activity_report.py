@@ -58,35 +58,50 @@ class ActivityReportTests(unittest.TestCase):
         self.assertEqual(result, ["2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z"])
 
     def test_collection_grouping_and_deduplication(self):
-        commit = {"repository": {"full_name": "owner/project"}, "sha": "123456789",
-                  "commit": {"author": {"date": "2026-01-05T23:30:00-02:00"}, "message": "A commit\nbody"},
-                  "html_url": "https://github.com/owner/project/commit/123456789"}
-        issue = {"number": 2, "closed_at": "2026-01-07T10:00:00Z", "assignees": [],
-                 "title": "Closed by me", "html_url": "https://github.com/owner/project/issues/2"}
-        assigned = {**issue, "number": 3, "assignees": [{"login": "ME"}], "title": "Assigned"}
-        other = {**issue, "number": 4}
-
-        def fake_search(kind, query, field, start, end, token):
-            if kind == "commits":
-                return iter([commit, commit])
-            if "assignee:" in query:
-                return iter([{"repository_url": "https://api.github.com/repos/owner/project"}])
-            return iter([issue, issue, assigned, other])
+        repos = ["me/personal", "acme-org/backend-service", "other/collaborator"]
+        commits = [
+            {"repository": {"full_name": repo}, "sha": f"{number}23456789",
+             "commit": {"author": {"date": "2026-01-05T10:00:00Z"},
+                        "committer": {"date": "2026-01-05T23:30:00-02:00"}, "message": f"Commit {number}\nbody"},
+             "html_url": f"https://github.com/{repo}/commit/{number}23456789"}
+            for number, repo in enumerate(repos, 1)
+        ]
+        issues = [
+            {"number": 2, "repository_url": f"https://api.github.com/repos/{repo}",
+             "closed_at": "2026-01-07T10:00:00Z", "assignees": [],
+             "title": f"Issue {number}", "html_url": f"https://github.com/{repo}/issues/2"}
+            for number, repo in enumerate(repos, 1)
+        ]
+        calls = []
 
         def fake_request(url, token):
-            return {"closed_by": {"login": "me" if url.endswith("/2") else "someone-else"}}
+            parsed = urlparse(url)
+            params = parse_qs(parsed.query)
+            calls.append((parsed.path, params))
+            kind = parsed.path.rsplit("/", 1)[-1]
+            values = commits if kind == "commits" else issues
+            page = int(params["page"][0])
+            items = [values[0], values[1]] * 50 if page == 1 else [values[2]]
+            return {"total_count": 101, "incomplete_results": False, "items": items}
 
-        with patch.object(report, "pages", return_value=iter([{"full_name": "owner/project"}])), \
-             patch.object(report, "search", side_effect=fake_search), \
-             patch.object(report, "request_json", side_effect=fake_request):
-            activity, commits, issues = report.collect_activity(date(2026, 1, 5), "me", "token")
-        self.assertEqual((commits, issues), (1, 2))
+        with patch.object(report, "request_json", side_effect=fake_request):
+            activity, commit_count, issue_count = report.collect_activity(date(2026, 1, 5), "me", "token")
+        self.assertEqual((commit_count, issue_count), (3, 3))
+        self.assertEqual([path for path, _ in calls], ["/search/commits"] * 2 + ["/search/issues"] * 2)
+        self.assertEqual([params["page"][0] for _, params in calls], ["1", "2", "1", "2"])
+        self.assertEqual(calls[0][1]["q"], ["author:me committer-date:2026-01-05T00:00:00Z..2026-01-11T23:59:59Z"])
+        self.assertEqual(calls[0][1]["sort"], ["committer-date"])
+        self.assertEqual(calls[0][1]["order"], ["asc"])
+        self.assertEqual(calls[2][1]["q"], ["is:issue is:closed involves:me closed:2026-01-05T00:00:00Z..2026-01-11T23:59:59Z"])
+        self.assertTrue(all(params["per_page"] == ["100"] for _, params in calls))
         breakdown = report.daily_breakdown(date(2026, 1, 5), activity)
-        self.assertIn("### Tuesday, 2026-01-06\n\n#### owner/project\n\n- Commit", breakdown)
-        self.assertIn("### Wednesday, 2026-01-07\n\n#### owner/project", breakdown)
-        self.assertIn("[#2]", breakdown)
-        self.assertIn("[#3]", breakdown)
-        self.assertNotIn("[#4]", breakdown)
+        tuesday = breakdown.split("### Tuesday, 2026-01-06\n\n")[1].split("### Wednesday")[0]
+        wednesday = breakdown.split("### Wednesday, 2026-01-07\n\n")[1].split("### Thursday")[0]
+        for number, repo in enumerate(repos, 1):
+            self.assertIn(f"#### {repo}\n\n- Commit [`{number}234567`](https://github.com/{repo}/commit/{number}23456789): Commit {number}", tuesday)
+            self.assertIn(f"#### {repo}\n\n- Closed issue [#2](https://github.com/{repo}/issues/2): Issue {number}", wednesday)
+        self.assertEqual(breakdown.count("- Commit "), 3)
+        self.assertEqual(breakdown.count("- Closed issue "), 3)
         self.assertEqual(breakdown.count("### Sunday"), 1)
 
     def test_ai_fallback_and_request_authentication(self):
@@ -97,6 +112,7 @@ class ActivityReportTests(unittest.TestCase):
         with patch.object(report, "urlopen", return_value=response) as urlopen:
             self.assertEqual(report.request_json(report.MODELS, "example-token", {}), {"choices": []})
             self.assertEqual(urlopen.call_args.args[0].get_header("Authorization"), "Bearer " + "example-token")
+            self.assertEqual(urlopen.call_args.args[0].get_header("Accept"), "application/vnd.github+json")
 
     def test_api_rate_limit_retry_and_model_fail_fast(self):
         limited = HTTPError("url", 429, "rate limit", {"Retry-After": "2"}, None)
