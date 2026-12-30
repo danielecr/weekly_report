@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.1 - 2026-12-30
+
+### Bug Fixes
+
+- Template format with checkbox
+
+
 ## v1.1.0 - 2026-12-28
 
 ### Bug Fixes
